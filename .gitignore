@@ -1,0 +1,6 @@
+/build/
+/tests/build/
+/tests/api10/
+*.jks
+*.keystore
+.DS_Store

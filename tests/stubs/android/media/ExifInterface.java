@@ -1,0 +1,1 @@
+package android.media; import java.io.IOException; public class ExifInterface {public static final String TAG_DATETIME="DateTime";public ExifInterface(String s)throws IOException{} public String getAttribute(String s){return null;} }

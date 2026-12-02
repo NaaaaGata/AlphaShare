@@ -1,0 +1,1 @@
+package android.graphics; import java.io.OutputStream; public class Bitmap { public static class CompressFormat {public static final CompressFormat JPEG=new CompressFormat();} public boolean compress(CompressFormat f,int q,OutputStream o){return false;} public void recycle(){} }

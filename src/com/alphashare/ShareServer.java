@@ -24,7 +24,13 @@ final class ShareServer {
  boolean valid(){return running&&SystemClock.elapsedRealtime()<deadline;}
 
  void start() throws IOException {
-  ServerSocket l=new ServerSocket(); l.setReuseAddress(true); l.bind(new InetSocketAddress(PORT),50); listener=l; running=true;
+  // The previous session's listener can take a moment to be released after close(): retry briefly.
+  ServerSocket l=null; for(int attempt=0;l==null;attempt++){
+   ServerSocket t=new ServerSocket();
+   try{t.setReuseAddress(true);t.bind(new InetSocketAddress(PORT),50);l=t;}
+   catch(BindException e){try{t.close();}catch(IOException ignored){} if(attempt>=10)throw e; try{Thread.sleep(100);}catch(InterruptedException ie){throw e;}}
+  }
+  listener=l; running=true;
   new Thread(new Runnable(){public void run(){acceptLoop();}},"accept").start();
  }
 

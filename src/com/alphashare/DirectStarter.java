@@ -4,7 +4,7 @@ import java.util.*;
 
 /**
  * Starts a Sony Wi-Fi Direct group one step at a time:
- * reset a leftover Direct state, wait for Wi-Fi, wait for Direct, let it settle, create the group,
+ * reset a leftover Direct state, request Wi-Fi and Direct, wait for Direct, let it settle, create the group,
  * and retry (Direct reset, temporary group) when creation fails. Every step is logged so a failure
  * on the camera can be diagnosed from the screen.
  *
@@ -14,7 +14,8 @@ final class DirectStarter {
  static final int WIFI_ENABLING=2,WIFI_ENABLED=3;          // android.net.wifi.WifiManager
  static final int DIRECT_DISABLED=1,DIRECT_ENABLED=4;      // com.sony.wifi.direct.DirectManager
  static final int TEMPORARY_GO=-1;
- static final long POLL=300,DISABLE_TIMEOUT=10000,WIFI_TIMEOUT=30000,DIRECT_REISSUE=12000,DIRECT_TIMEOUT=30000,SETTLE=1500,GO_TIMEOUT=25000;
+ static final long POLL=300,DISABLE_TIMEOUT=10000,REQUEST_INTERVAL=8000,DIRECT_TIMEOUT=45000,SETTLE=1500,GO_TIMEOUT=25000;
+ static final int MAX_REQUESTS=4;
 
  interface Platform {
   long now();
@@ -28,10 +29,10 @@ final class DirectStarter {
   String tr(String ja,String en);
  }
 
- static final int IDLE=0,RESET=1,WIFI=2,DIRECT=3,SETTLE_STEP=4,GO=5,DONE=6,FAILED=7,STOPPED=8;
+ static final int IDLE=0,RESET=1,DIRECT=3,SETTLE_STEP=4,GO=5,DONE=6,FAILED=7,STOPPED=8;
 
  final Object direct; final Platform p; final ArrayList<String> log=new ArrayList<String>();
- int step=IDLE; long started,stepStart; int generation; boolean reissued;
+ int step=IDLE; long started,stepStart,lastRequest; int generation,requests,lastWifiState=Integer.MIN_VALUE;
  /** Group attempts: {networkId, 1 if Wi-Fi Direct is restarted first}. */
  final ArrayList<int[]> plan=new ArrayList<int[]>(); int attempt; Object chosen; int lastDirectState=Integer.MIN_VALUE;
 
@@ -55,7 +56,7 @@ final class DirectStarter {
    // A previous session (or a power-off while sharing) left Direct on: restart it cleanly.
    log(p.tr("前回のWi-Fi Directが残っているためリセット","Leftover Wi-Fi Direct: resetting"));
    removeGroup(); setDirect(false); enter(RESET);
-  }else enterWifi();
+  }else enterDirect();
  }
 
  void stop(){step=STOPPED;generation++;}
@@ -66,20 +67,19 @@ final class DirectStarter {
  void enter(int s){step=s;stepStart=p.now();p.progress();schedule(0);}
  void schedule(long delay){final int g=++generation;p.post(new Runnable(){public void run(){if(g==generation)tick();}},delay);}
 
- void enterWifi(){
-  int w=p.wifiState();
-  if(w!=WIFI_ENABLED){
-   log(p.tr("Wi-Fiをオンにします (状態 ","Turning Wi-Fi on (state ")+w+")");
-   if(!p.setWifiEnabled(true)){int now=p.wifiState();if(now!=WIFI_ENABLED&&now!=WIFI_ENABLING){fail(p.tr("Wi-Fiをオンにできません (機内モードを確認してください)","Wi-Fi could not be turned on (check airplane mode)"));return;}}
-  }
-  enter(WIFI);
- }
+ /**
+  * Requests Wi-Fi and then Wi-Fi Direct right away, in the same order as Sony's sample (PMCADemo).
+  * WifiManager's own state is only logged, never waited for: on the camera it can stay
+  * "disabling" (0) or "disabled" (1) while Wi-Fi Direct works.
+  */
+ void enterDirect(){requests=0;lastDirectState=Integer.MIN_VALUE;lastWifiState=Integer.MIN_VALUE;requestRadio(false);enter(DIRECT);}
 
- void enterDirect(){
-  reissued=false;
-  log(p.tr("Wi-Fi Directをオンにします","Turning Wi-Fi Direct on"));
+ void requestRadio(boolean again){
+  int w=p.wifiState();
+  log((again?p.tr("Wi-Fi Directのオンを再要求","Requesting Wi-Fi Direct again"):p.tr("Wi-Fi Directをオンにします","Turning Wi-Fi Direct on"))+p.tr(" (Wi-Fi状態 "," (Wi-Fi state ")+w+")");
+  if(w!=WIFI_ENABLED&&w!=WIFI_ENABLING&&!p.setWifiEnabled(true))log(p.tr("Wi-Fiのオン要求が拒否されました","Wi-Fi enable was refused"));
   if(!setDirect(true))log(p.tr("Wi-Fi Directのオン要求が拒否されました","Wi-Fi Direct enable was refused"));
-  enter(DIRECT);
+  lastRequest=p.now(); requests++;
  }
 
  void tick(){
@@ -88,21 +88,15 @@ final class DirectStarter {
   switch(step){
    case RESET:{
     int s=directState();
-    if(s==DIRECT_DISABLED||t>DISABLE_TIMEOUT){log(p.tr("Wi-Fi Directをリセットしました (状態 ","Wi-Fi Direct reset (state ")+s+")");enterWifi();return;}
-    break;
-   }
-   case WIFI:{
-    int w=p.wifiState();
-    if(w==WIFI_ENABLED){log(p.tr("Wi-Fiがオンになりました","Wi-Fi is on"));enterDirect();return;}
-    if(t>WIFI_TIMEOUT){fail(p.tr("Wi-Fiがオンになりません (状態 ","Wi-Fi did not turn on (state ")+w+")");return;}
+    if(s==DIRECT_DISABLED||t>DISABLE_TIMEOUT){log(p.tr("Wi-Fi Directをリセットしました (状態 ","Wi-Fi Direct reset (state ")+s+")");enterDirect();return;}
     break;
    }
    case DIRECT:{
-    int s=directState();
-    if(s!=lastDirectState){lastDirectState=s;if(s!=DIRECT_ENABLED)log(p.tr("Wi-Fi Direct状態 ","Wi-Fi Direct state ")+s);}
-    if(s==DIRECT_ENABLED){log(p.tr("Wi-Fi Directがオンになりました","Wi-Fi Direct is on"));enter(SETTLE_STEP);return;}
-    if(!reissued&&t>DIRECT_REISSUE){reissued=true;log(p.tr("Wi-Fi Directのオンを再要求","Requesting Wi-Fi Direct again"));setDirect(true);}
-    if(t>DIRECT_TIMEOUT){fail(p.tr("Wi-Fi Directがオンになりません (状態 ","Wi-Fi Direct did not turn on (state ")+s+")");return;}
+    int d=directState(),w=p.wifiState();
+    if(d!=lastDirectState||w!=lastWifiState){lastDirectState=d;lastWifiState=w;if(d!=DIRECT_ENABLED)log(p.tr("Wi-Fi Direct状態 ","Wi-Fi Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w);}
+    if(d==DIRECT_ENABLED){log(p.tr("Wi-Fi Directがオンになりました","Wi-Fi Direct is on"));enter(SETTLE_STEP);return;}
+    if(t>DIRECT_TIMEOUT){fail(p.tr("Wi-Fi Directがオンになりません (Direct状態 ","Wi-Fi Direct did not turn on (Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w+")");return;}
+    if(p.now()-lastRequest>=REQUEST_INTERVAL&&requests<MAX_REQUESTS)requestRadio(true);
     break;
    }
    case SETTLE_STEP:

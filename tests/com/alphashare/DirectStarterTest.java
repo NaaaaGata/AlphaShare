@@ -13,11 +13,11 @@ public class DirectStarterTest {
  /** Fake camera: Wi-Fi takes wifiDelay to turn on; Direct requests made before Wi-Fi is on are ignored (cold boot). */
  static class World implements DirectStarter.Platform {
   long now=0; final TreeMap<Long,List<Runnable>> timers=new TreeMap<Long,List<Runnable>>();
-  int wifi=1; long wifiDelay=4000; final Fake direct=new Fake(this);
+  int wifi=1; long wifiDelay=4000; boolean wifiStuck; final Fake direct=new Fake(this);
   String ssid,key,failure; int progress;
   public long now(){return now;}
   public int wifiState(){return wifi;}
-  public boolean setWifiEnabled(boolean on){if(on&&wifi!=3){wifi=2;at(wifiDelay,new Runnable(){public void run(){wifi=3;}});}return true;}
+  public boolean setWifiEnabled(boolean on){if(wifiStuck)return true;if(on&&wifi!=3){wifi=2;at(wifiDelay,new Runnable(){public void run(){wifi=3;}});}return true;}
   public void post(Runnable r,long d){at(d,r);}
   public void progress(){progress++;}
   public void ready(String s,String k){ssid=s;key=k;}
@@ -30,13 +30,13 @@ public class DirectStarterTest {
 
  public static final class Fake {
   final World w; DirectStarter starter; int state=1; boolean enabled; final List<FakeConfig> configs=new ArrayList<FakeConfig>(Arrays.asList(new FakeConfig(7,"DIRECT-ab:ILCE-7","secret123")));
-  int failGroups=0,goCalls=0,enableCalls=0,removeCalls=0; boolean neverEnable,sendExtra=true; long enableDelay=2000,groupDelay=3000;
+  int failGroups=0,goCalls=0,enableCalls=0,removeCalls=0; boolean neverEnable,sendExtra=true,needsWifi=true; long enableDelay=2000,groupDelay=3000;
   Fake(World w){this.w=w;}
   public boolean isDirectEnabled(){return enabled;}
   public int getDirectState(){return state;}
   public boolean setDirectEnabled(boolean on){
    enableCalls++;
-   if(on){if(w.wifi!=3||neverEnable)return true; enabled=true; state=3; w.at(enableDelay,new Runnable(){public void run(){state=4;if(starter!=null)starter.kick();}});}
+   if(on){if((needsWifi&&w.wifi!=3)||neverEnable)return true; enabled=true; state=3; w.at(enableDelay,new Runnable(){public void run(){state=4;if(starter!=null)starter.kick();}});}
    else{enabled=false;state=0;w.at(500,new Runnable(){public void run(){state=1;}});}
    return true;
   }
@@ -61,7 +61,12 @@ public class DirectStarterTest {
   // Cold boot: Wi-Fi is off and slow; Direct is only requested once Wi-Fi is on.
   World w=new World(); DirectStarter s=starter(w); w.run(s,300000);
   check("DIRECT-ab:ILCE-7".equals(w.ssid)&&"secret123".equals(w.key),"cold boot ready: "+w.failure+"\n"+s.lastLines(16));
-  check(w.direct.goCalls==1&&w.now<15000,"cold boot single attempt, "+w.now+" ms");
+  check(w.direct.goCalls==1&&w.now<20000,"cold boot single attempt, "+w.now+" ms");
+
+  // Observed on the camera: WifiManager stays "disabling" (0) while Wi-Fi Direct works on its own.
+  // The previous version waited for Wi-Fi state 3 and failed with "Wi-Fi did not turn on (state 0)".
+  w=new World(); w.wifi=0; w.wifiStuck=true; w.direct.needsWifi=false; s=starter(w); w.run(s,300000);
+  check("DIRECT-ab:ILCE-7".equals(w.ssid)&&w.now<10000,"Wi-Fi state stuck at 0: "+w.failure+"\n"+s.lastLines(16));
 
   // The old sequence (enable Direct immediately while Wi-Fi is still starting) would never reach state 4 here:
   World old=new World(); old.setWifiEnabled(true); old.direct.setDirectEnabled(true); old.now=60000; check(old.direct.state==1,"fake ignores early Direct request");
@@ -90,7 +95,7 @@ public class DirectStarterTest {
   // Direct never turns on: a clear failure with the log, after re-requesting once.
   w=new World(); w.direct.neverEnable=true; s=starter(w); w.run(s,300000);
   check(w.ssid==null&&w.failure!=null&&w.failure.contains("did not turn on")&&s.lastLines(16).contains("Requesting Wi-Fi Direct again"),"direct timeout: "+w.failure);
-  check(w.now<=DirectStarter.WIFI_TIMEOUT+DirectStarter.DIRECT_TIMEOUT+5000,"direct timeout bounded: "+w.now);
+  check(w.now<=DirectStarter.DIRECT_TIMEOUT+5000,"direct timeout bounded: "+w.now);
 
   // Every group attempt fails: bounded, ends with a failure.
   w=new World(); w.direct.failGroups=99; s=starter(w); w.run(s,600000);

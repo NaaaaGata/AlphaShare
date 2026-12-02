@@ -34,7 +34,7 @@ final class DirectStarter {
  static final int IDLE=0,RESET=1,DIRECT=3,SETTLE_STEP=4,GO=5,DONE=6,FAILED=7,STOPPED=8;
 
  final Object direct; final Platform p; final ArrayList<String> log=new ArrayList<String>();
- int step=IDLE; long started,stepStart,lastRequest,wifiCycleAt; int generation,requests,lastWifiState=Integer.MIN_VALUE;
+ int step=IDLE; long started,stepStart,lastRequest; int generation,requests,lastWifiState=Integer.MIN_VALUE;
  /** Group attempts: {networkId, 1 if Wi-Fi Direct is restarted first}. */
  final ArrayList<int[]> plan=new ArrayList<int[]>(); int attempt; Object chosen; int lastDirectState=Integer.MIN_VALUE;
 
@@ -75,7 +75,7 @@ final class DirectStarter {
   * WifiManager's own state is only logged, never waited for: on the camera it can stay
   * "disabling" (0) or "disabled" (1) while Wi-Fi Direct works.
   */
- void enterDirect(){requests=0;wifiCycleAt=0;lastDirectState=Integer.MIN_VALUE;lastWifiState=Integer.MIN_VALUE;requestRadio(false);enter(DIRECT);}
+ void enterDirect(){requests=0;lastDirectState=Integer.MIN_VALUE;lastWifiState=Integer.MIN_VALUE;requestRadio(false);enter(DIRECT);}
 
  void requestRadio(boolean again){
   int w=p.wifiState();
@@ -99,14 +99,7 @@ final class DirectStarter {
     if(d!=lastDirectState||w!=lastWifiState){lastDirectState=d;lastWifiState=w;if(d!=DIRECT_ENABLED)log(p.tr("Wi-Fi Direct状態 ","Wi-Fi Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w);}
     if(d==DIRECT_ENABLED){log(p.tr("Wi-Fi Directがオンになりました","Wi-Fi Direct is on"));enter(SETTLE_STEP);return;}
     if(t>DIRECT_TIMEOUT){fail(p.tr("Wi-Fi Directがオンになりません (Direct状態 ","Wi-Fi Direct did not turn on (Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w+")");return;}
-    if(wifiCycleAt>0&&p.now()>=wifiCycleAt){wifiCycleAt=0;requestRadio(true);break;}
-    if(wifiCycleAt==0&&p.now()-lastRequest>=REQUEST_INTERVAL&&requests<MAX_REQUESTS){
-     if(requests==2&&w!=WIFI_ENABLED&&w!=WIFI_ENABLING){
-      // Wi-Fi seems stuck: turn it off, then on again two seconds later.
-      log(p.tr("Wi-Fiをオフにしてからオンにし直します (Wi-Fi状態 ","Turning Wi-Fi off and on again (Wi-Fi state ")+w+")");
-      p.setWifiEnabled(false); wifiCycleAt=p.now()+2000; lastRequest=p.now();
-     }else requestRadio(true);
-    }
+    if(p.now()-lastRequest>=REQUEST_INTERVAL&&requests<MAX_REQUESTS)requestRadio(true);
     break;
    }
    case SETTLE_STEP:

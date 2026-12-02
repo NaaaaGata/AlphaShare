@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
  final java.text.SimpleDateFormat dateFormat=new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm",Locale.getDefault());
 
  // Share session
- ImageView qr; ShareServer server; Object direct; DirectStarter starter; WifiManager wifi; WifiManager.WifiLock wifiLock; PowerManager.WakeLock wakeLock;
+ ImageView qr; ShareServer server; Object direct; DirectStarter starter; WifiManager wifi; PowerManager.WakeLock wakeLock;
  String cachedQrPayload,shownQrPayload; Bitmap cachedQr; boolean oldWifi,receiverRegistered,showUrl,session,closing; String ssid="",password="",url="";
 
  String tr(String j,String e){return ja?j:e;}
@@ -298,7 +298,8 @@ public final class MainActivity extends Activity {
    wifi=(WifiManager)getSystemService(Context.WIFI_SERVICE);direct=getSystemService("wifi-direct");if(wifi==null||direct==null)throw new Exception("Wi-Fi Direct unavailable");
    oldWifi=wifi.isWifiEnabled();
    server=new ShareServer(chosen);server.start();session=true;closing=false;showUrl=false;ssid="";password="";url="http://192.168.122.1:"+ShareServer.PORT+"/"+server.token+"/";
-   wifiLock=wifi.createWifiLock(WifiManager.WIFI_MODE_FULL,"AlphaShare");wifiLock.acquire();
+   // No WifiLock: on Android 2.3 acquiring one re-applies the saved Wi-Fi on/off setting, which started
+   // turning Wi-Fi off (state 0) right before Direct was requested. PMCADemo and Recipe Lab use none.
    wakeLock=((PowerManager)getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AlphaShare:transfer");wakeLock.acquire();
    IntentFilter f=new IntentFilter();f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);f.addAction("com.sony.wifi.direct.DIRECT_STATE_CHANGED_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_SUCCESS_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_FAILURE_ACTION");f.addAction("com.sony.wifi.direct.STA_CONNECTED_ACTION");
    registerReceiver(receiver,f);receiverRegistered=true;
@@ -389,7 +390,6 @@ public final class MainActivity extends Activity {
   if(wasSession)setAutoPowerOff(true);
   cachedQr=null;cachedQrPayload=null;shownQrPayload=null;
   if(wakeLock!=null){try{if(wakeLock.isHeld())wakeLock.release();}catch(Exception ignored){}wakeLock=null;}
-  if(wifiLock!=null){try{if(wifiLock.isHeld())wifiLock.release();}catch(Exception ignored){}wifiLock=null;}
   if(wasSession&&wifi!=null&&!oldWifi)try{wifi.setWifiEnabled(false);}catch(Exception ignored){}
   closing=false;
  }

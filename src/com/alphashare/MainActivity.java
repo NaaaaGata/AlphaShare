@@ -19,7 +19,7 @@ import java.util.*;
 public final class MainActivity extends Activity {
  // Logical actions. Keys are mapped once in dispatchKeyEvent so no widget can consume them first.
  static final int K_NONE=0,K_UP=1,K_DOWN=2,K_PAGE_UP=3,K_PAGE_DOWN=4,K_OK=5,K_FN=6,K_BACK=7,K_ALL=8;
- static final int SCREEN_LOADING=0,SCREEN_LIST=1,SCREEN_SESSION=2;
+ static final int SCREEN_LOADING=0,SCREEN_LIST=1,SCREEN_SESSION=2,SCREEN_MESSAGE=3;
  static final int COLOR_CURSOR=0xFFFF9500,COLOR_CURSOR_BG=0xFF2B2416,COLOR_CHECK=0xFF2ECC71,COLOR_SELECTED_BG=0xFF153F28,COLOR_DIM=0xFFA8A8A8;
 
  final Handler handler=new Handler();
@@ -36,8 +36,8 @@ public final class MainActivity extends Activity {
  final java.text.SimpleDateFormat dateFormat=new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm",Locale.getDefault());
 
  // Share session
- ImageView qr; ShareServer server; Object direct,config; WifiManager wifi; WifiManager.WifiLock wifiLock; PowerManager.WakeLock wakeLock;
- String cachedQrPayload,shownQrPayload; Bitmap cachedQr; boolean oldWifi,oldDirect,receiverRegistered,groupStarting,showUrl,session,closing; long groupDeadline; String ssid="",password="",url="";
+ ImageView qr; ShareServer server; Object direct; DirectStarter starter; WifiManager wifi; WifiManager.WifiLock wifiLock; PowerManager.WakeLock wakeLock;
+ String cachedQrPayload,shownQrPayload; Bitmap cachedQr; boolean oldWifi,receiverRegistered,showUrl,session,closing; String ssid="",password="",url="";
 
  String tr(String j,String e){return ja?j:e;}
  int dp(float v){return Math.round(v*density);}
@@ -285,50 +285,62 @@ public final class MainActivity extends Activity {
    }
    return;
   }
+  if(screen==SCREEN_MESSAGE){if((k==K_OK||k==K_BACK)&&first)showList();return;}
   if(k==K_BACK&&first)finish();
  }
 
  // ---- Share session ----
-
- static Object call(Object obj,String name,Class<?>[] types,Object... args)throws Exception{return obj.getClass().getMethod(name,types).invoke(obj,args);}
- static final Class<?>[] NO=new Class<?>[0];
-
- final Runnable groupPoll=new Runnable(){public void run(){if(session)tryStartGroup();}};
 
  void startShare(){
   ArrayList<Media> chosen=new ArrayList<Media>();for(Media m:media)if(m.selected)chosen.add(m);
   if(chosen.isEmpty()){Toast.makeText(this,tr("ファイルを選択してください","Select at least one file"),Toast.LENGTH_SHORT).show();return;}
   try{
    wifi=(WifiManager)getSystemService(Context.WIFI_SERVICE);direct=getSystemService("wifi-direct");if(wifi==null||direct==null)throw new Exception("Wi-Fi Direct unavailable");
-   oldWifi=wifi.isWifiEnabled();oldDirect=((Boolean)call(direct,"isDirectEnabled",NO)).booleanValue();if(oldDirect)throw new Exception(tr("別のWi-Fi Direct接続が使用中です","Wi-Fi Direct is already active"));
-   server=new ShareServer(chosen);server.start();session=true;closing=false;showUrl=false;groupStarting=false;config=null;ssid="";password="";url="http://192.168.122.1:"+ShareServer.PORT+"/"+server.token+"/";
+   oldWifi=wifi.isWifiEnabled();
+   server=new ShareServer(chosen);server.start();session=true;closing=false;showUrl=false;ssid="";password="";url="http://192.168.122.1:"+ShareServer.PORT+"/"+server.token+"/";
    wifiLock=wifi.createWifiLock(WifiManager.WIFI_MODE_FULL,"AlphaShare");wifiLock.acquire();
    wakeLock=((PowerManager)getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AlphaShare:transfer");wakeLock.acquire();
-   IntentFilter f=new IntentFilter();f.addAction("com.sony.wifi.direct.DIRECT_STATE_CHANGED_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_SUCCESS_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_FAILURE_ACTION");f.addAction("com.sony.wifi.direct.STA_CONNECTED_ACTION");
-   registerReceiver(receiver,f);receiverRegistered=true;showSession();
-   if(!wifi.setWifiEnabled(true)&&!wifi.isWifiEnabled())throw new Exception("Wi-Fi enable refused");
-   Object result=call(direct,"setDirectEnabled",new Class<?>[]{boolean.class},Boolean.TRUE);if(result instanceof Boolean&&!((Boolean)result))throw new Exception("Direct enable refused");
-   // Poll quickly instead of a fixed 2.5 s wait; the state broadcast also triggers tryStartGroup.
-   groupDeadline=SystemClock.elapsedRealtime()+45000;handler.postDelayed(groupPoll,300);handler.post(ticker);
+   IntentFilter f=new IntentFilter();f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);f.addAction("com.sony.wifi.direct.DIRECT_STATE_CHANGED_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_SUCCESS_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_FAILURE_ACTION");f.addAction("com.sony.wifi.direct.STA_CONNECTED_ACTION");
+   registerReceiver(receiver,f);receiverRegistered=true;
+   starter=new DirectStarter(direct,platform);
+   showSession();
+   starter.start();
+   handler.post(ticker);
   }catch(Exception e){stopShare();showError(tr("開始できません: ","Could not start: ")+e.getMessage());}
  }
 
- final BroadcastReceiver receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(!session)return;String a=i.getAction();if(a.endsWith("DIRECT_STATE_CHANGED_ACTION")&&i.getIntExtra("direct_state",-1)==4)tryStartGroup();else if(a.endsWith("GROUP_CREATE_SUCCESS_ACTION")){Object received=i.getParcelableExtra("direct_config");if(received!=null)config=received;groupReady();}else if(a.endsWith("GROUP_CREATE_FAILURE_ACTION")){stopShare();showError(tr("Wi-Fi接続の作成に失敗","Wi-Fi group failed"));}else if(a.endsWith("STA_CONNECTED_ACTION")){showUrl=true;showSession();}}};
+ final DirectStarter.Platform platform=new DirectStarter.Platform(){
+  public long now(){return SystemClock.elapsedRealtime();}
+  public int wifiState(){try{return wifi.getWifiState();}catch(Exception e){return -1;}}
+  public boolean setWifiEnabled(boolean on){try{return wifi.setWifiEnabled(on);}catch(Exception e){return false;}}
+  public void post(Runnable r,long delayMs){handler.postDelayed(r,delayMs);}
+  public void progress(){if(screen==SCREEN_SESSION)updateSession();}
+  public void ready(String s,String key){if(!session)return;ssid=s;password=key;if(server!=null)server.restartTimer();showSession();}
+  public void failed(String message){
+   if(!session)return; String details=starter==null?"":starter.lastLines(16);
+   stopShare(); showMessage(tr("Wi-Fiを開始できませんでした","Could not start Wi-Fi"),message+"\n\n"+details);
+  }
+  public String tr(String j,String e){return MainActivity.this.tr(j,e);}
+ };
 
- void tryStartGroup(){
-  if(!session||groupStarting)return;
-  try{
-   int state=((Integer)call(direct,"getDirectState",NO)).intValue();
-   if(state!=4){if(SystemClock.elapsedRealtime()>groupDeadline)throw new Exception("Wi-Fi Direct timeout");handler.removeCallbacks(groupPoll);handler.postDelayed(groupPoll,500);return;}
-   handler.removeCallbacks(groupPoll);
-   List<?> configs=(List<?>)call(direct,"getConfigurations",NO);if(configs==null||configs.size()==0)throw new Exception("No saved Direct configuration");
-   config=configs.get(configs.size()-1);int id=((Integer)call(config,"getNetworkId",NO)).intValue();groupStarting=true;
-   Object ok=call(direct,"startGo",new Class<?>[]{int.class},id);if(ok instanceof Boolean&&!((Boolean)ok))throw new Exception("startGo refused");
-  }catch(Exception e){stopShare();showError(tr("Wi-Fiを開始できません: ","Wi-Fi failed: ")+e.getMessage());}
+ final BroadcastReceiver receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
+  if(!session||starter==null)return; String a=i.getAction();
+  if(a.equals(WifiManager.WIFI_STATE_CHANGED_ACTION)||a.endsWith("DIRECT_STATE_CHANGED_ACTION"))starter.kick();
+  else if(a.endsWith("GROUP_CREATE_SUCCESS_ACTION"))starter.onGroupCreated(i.getParcelableExtra("direct_config"));
+  else if(a.endsWith("GROUP_CREATE_FAILURE_ACTION"))starter.onGroupFailed(i.getIntExtra("error_code",-1));
+  else if(a.endsWith("STA_CONNECTED_ACTION")){showUrl=true;showSession();}
+ }};
+
+ /** Persistent message screen (a Toast disappears before it can be read or photographed). */
+ void showMessage(String title,String body){
+  screen=SCREEN_MESSAGE;
+  LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(Color.BLACK);root.setPadding(dp(14),dp(8),dp(14),dp(8));
+  TextView t=new TextView(this);t.setText(title);t.setTextSize(22);t.setTypeface(Typeface.DEFAULT_BOLD);t.setTextColor(0xFFFF6B5B);root.addView(t);
+  ScrollView sv=new ScrollView(this);sv.setFocusable(false);TextView b=new TextView(this);b.setText(body);b.setTextSize(14);b.setTextColor(Color.WHITE);sv.addView(b);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+  TextView h=new TextView(this);h.setText(tr("中央ボタン / MENU: 一覧に戻る","Center / MENU: back to the list"));h.setTextSize(14);h.setTextColor(COLOR_DIM);root.addView(h);
+  setContentView(root);
  }
 
- String unquote(String s){if(s==null)return "";if(s.length()>1&&s.startsWith("\"")&&s.endsWith("\""))return s.substring(1,s.length()-1);return s;}
- void groupReady(){try{ssid=unquote(String.valueOf(call(config,"getSsid",NO)));password=unquote(String.valueOf(call(config,"getPreSharedKey",NO)));if(ssid.equals("null")||password.equals("null")||ssid.length()==0||password.length()==0)throw new Exception("SSID/key unavailable");showSession();}catch(Exception e){stopShare();showError(tr("Wi-Fi情報を取得できません: ","Cannot read Wi-Fi credentials: ")+e.getMessage());}}
  String wifiEscape(String x){return x.replace("\\","\\\\").replace(";","\\;").replace(",","\\,").replace(":","\\:").replace("\"","\\\"");}
 
  /** Renders the QR at an integer scale that fits the panel, so it is shown 1:1 without blurry scaling. */
@@ -355,7 +367,8 @@ public final class MainActivity extends Activity {
   if(!session||server==null||hint==null)return;
   long secs=Math.max(0,(server.deadline-SystemClock.elapsedRealtime()+999)/1000);
   String info=showUrl?tr("② スマホで読み取り、ページを開く","② Scan to open the download page"):tr("① スマホでWi-Fiに接続","① Connect phone to Wi-Fi");
-  hint.setText(info+"\n"+(ssid.length()==0?tr("Wi-Fiを準備中...","Starting Wi-Fi..."):"SSID: "+ssid+"\n"+tr("パスワード: ","Password: ")+password)+"\n"+(showUrl?url:" ")+"\n"+tr("残り ","Time left: ")+(secs/60)+":"+String.format(Locale.US,"%02d",secs%60));
+  if(ssid.length()==0){hint.setText(tr("Wi-Fiを準備中...","Starting Wi-Fi...")+"\n\n"+(starter==null?"":starter.lastLines(6)));return;}
+  hint.setText(info+"\nSSID: "+ssid+"\n"+tr("パスワード: ","Password: ")+password+"\n"+(showUrl?url:" ")+"\n"+tr("残り ","Time left: ")+(secs/60)+":"+String.format(Locale.US,"%02d",secs%60));
   try{
    String payload=showUrl?url:(ssid.length()>0?"WIFI:T:WPA;S:"+wifiEscape(ssid)+";P:"+wifiEscape(password)+";;":null);
    if(payload!=null&&!payload.equals(shownQrPayload)){if(!payload.equals(cachedQrPayload)){cachedQr=makeQr(payload);cachedQrPayload=payload;}qr.setImageBitmap(cachedQr);shownQrPayload=payload;}
@@ -365,10 +378,10 @@ public final class MainActivity extends Activity {
  final Runnable ticker=new Runnable(){public void run(){if(!session)return;if(server==null||!server.valid()){stopShare();showList();Toast.makeText(MainActivity.this,tr("共有期限が終了しました","Sharing expired"),Toast.LENGTH_LONG).show();return;}updateSession();handler.postDelayed(this,1000);}};
 
  void stopShare(){
-  if(closing)return;closing=true;boolean wasSession=session;session=false;handler.removeCallbacks(ticker);handler.removeCallbacks(groupPoll);
+  if(closing)return;closing=true;boolean wasSession=session;session=false;handler.removeCallbacks(ticker);if(starter!=null){starter.stop();starter=null;}
   if(server!=null){server.stop();server=null;}
   if(receiverRegistered){try{unregisterReceiver(receiver);}catch(Exception ignored){}receiverRegistered=false;}
-  if(wasSession&&direct!=null){try{call(direct,"removeGroup",NO);}catch(Exception ignored){}if(!oldDirect)try{call(direct,"setDirectEnabled",new Class<?>[]{boolean.class},Boolean.FALSE);}catch(Exception ignored){}}
+  if(wasSession&&direct!=null){try{DirectStarter.call(direct,"removeGroup",DirectStarter.NO);}catch(Exception ignored){}try{DirectStarter.call(direct,"setDirectEnabled",new Class<?>[]{boolean.class},Boolean.FALSE);}catch(Exception ignored){}}
   cachedQr=null;cachedQrPayload=null;shownQrPayload=null;
   if(wakeLock!=null){try{if(wakeLock.isHeld())wakeLock.release();}catch(Exception ignored){}wakeLock=null;}
   if(wifiLock!=null){try{if(wifiLock.isHeld())wifiLock.release();}catch(Exception ignored){}wifiLock=null;}

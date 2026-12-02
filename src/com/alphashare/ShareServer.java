@@ -21,6 +21,8 @@ final class ShareServer {
 
  ShareServer(List<Media> chosen) { files=Collections.unmodifiableList(new ArrayList<Media>(chosen)); byte[] b=new byte[24]; new SecureRandom().nextBytes(b); StringBuilder s=new StringBuilder(); for(byte x:b)s.append(String.format(Locale.US,"%02x",x&255)); token=s.toString(); extend(); }
  synchronized void extend(){deadline=Math.max(deadline,SystemClock.elapsedRealtime())+300000L;}
+ /** Starts the 5 minutes again, e.g. once Wi-Fi is ready (preparation time does not count). */
+ synchronized void restartTimer(){deadline=SystemClock.elapsedRealtime()+300000L;}
  boolean valid(){return running&&SystemClock.elapsedRealtime()<deadline;}
 
  void start() throws IOException {

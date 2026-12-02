@@ -20,6 +20,8 @@ final class DirectStarter {
  interface Platform {
   long now();
   int wifiState();
+  /** Settings.System.AIRPLANE_MODE_ON: 1 on, 0 off, -1 unknown. */
+  int airplaneMode();
   boolean setWifiEnabled(boolean on);
   /** Runs r on the UI thread after the delay. */
   void post(Runnable r,long delayMs);
@@ -32,7 +34,7 @@ final class DirectStarter {
  static final int IDLE=0,RESET=1,DIRECT=3,SETTLE_STEP=4,GO=5,DONE=6,FAILED=7,STOPPED=8;
 
  final Object direct; final Platform p; final ArrayList<String> log=new ArrayList<String>();
- int step=IDLE; long started,stepStart,lastRequest; int generation,requests,lastWifiState=Integer.MIN_VALUE;
+ int step=IDLE; long started,stepStart,lastRequest,wifiCycleAt; int generation,requests,lastWifiState=Integer.MIN_VALUE;
  /** Group attempts: {networkId, 1 if Wi-Fi Direct is restarted first}. */
  final ArrayList<int[]> plan=new ArrayList<int[]>(); int attempt; Object chosen; int lastDirectState=Integer.MIN_VALUE;
 
@@ -51,7 +53,8 @@ final class DirectStarter {
 
  void start(){
   started=p.now();
-  log(p.tr("開始: Wi-Fi状態 ","Start: Wi-Fi state ")+p.wifiState()+p.tr(", Direct状態 ",", Direct state ")+directState());
+  int configs=-1; try{List<?> l=(List<?>)call(direct,"getConfigurations",NO);configs=l==null?0:l.size();}catch(Exception ignored){}
+  log(p.tr("開始: Wi-Fi状態 ","Start: Wi-Fi state ")+p.wifiState()+p.tr(", Direct状態 ",", Direct state ")+directState()+p.tr(", 機内モード ",", airplane mode ")+p.airplaneMode()+p.tr(", 保存済み設定 ",", saved configurations ")+configs);
   if(directEnabled()){
    // A previous session (or a power-off while sharing) left Direct on: restart it cleanly.
    log(p.tr("前回のWi-Fi Directが残っているためリセット","Leftover Wi-Fi Direct: resetting"));
@@ -72,7 +75,7 @@ final class DirectStarter {
   * WifiManager's own state is only logged, never waited for: on the camera it can stay
   * "disabling" (0) or "disabled" (1) while Wi-Fi Direct works.
   */
- void enterDirect(){requests=0;lastDirectState=Integer.MIN_VALUE;lastWifiState=Integer.MIN_VALUE;requestRadio(false);enter(DIRECT);}
+ void enterDirect(){requests=0;wifiCycleAt=0;lastDirectState=Integer.MIN_VALUE;lastWifiState=Integer.MIN_VALUE;requestRadio(false);enter(DIRECT);}
 
  void requestRadio(boolean again){
   int w=p.wifiState();
@@ -96,7 +99,14 @@ final class DirectStarter {
     if(d!=lastDirectState||w!=lastWifiState){lastDirectState=d;lastWifiState=w;if(d!=DIRECT_ENABLED)log(p.tr("Wi-Fi Direct状態 ","Wi-Fi Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w);}
     if(d==DIRECT_ENABLED){log(p.tr("Wi-Fi Directがオンになりました","Wi-Fi Direct is on"));enter(SETTLE_STEP);return;}
     if(t>DIRECT_TIMEOUT){fail(p.tr("Wi-Fi Directがオンになりません (Direct状態 ","Wi-Fi Direct did not turn on (Direct state ")+d+p.tr(", Wi-Fi状態 ",", Wi-Fi state ")+w+")");return;}
-    if(p.now()-lastRequest>=REQUEST_INTERVAL&&requests<MAX_REQUESTS)requestRadio(true);
+    if(wifiCycleAt>0&&p.now()>=wifiCycleAt){wifiCycleAt=0;requestRadio(true);break;}
+    if(wifiCycleAt==0&&p.now()-lastRequest>=REQUEST_INTERVAL&&requests<MAX_REQUESTS){
+     if(requests==2&&w!=WIFI_ENABLED&&w!=WIFI_ENABLING){
+      // Wi-Fi seems stuck: turn it off, then on again two seconds later.
+      log(p.tr("Wi-Fiをオフにしてからオンにし直します (Wi-Fi状態 ","Turning Wi-Fi off and on again (Wi-Fi state ")+w+")");
+      p.setWifiEnabled(false); wifiCycleAt=p.now()+2000; lastRequest=p.now();
+     }else requestRadio(true);
+    }
     break;
    }
    case SETTLE_STEP:
@@ -154,7 +164,11 @@ final class DirectStarter {
   groupFailed(-3);
  }
 
- void fail(String message){step=FAILED;generation++;log(message);p.failed(message);}
+ void fail(String message){
+  step=FAILED;generation++;log(message);
+  if(p.airplaneMode()==1)message+="\n"+p.tr("機内モードがオンです。オフにしてから再試行してください。","Airplane mode is on: turn it off and try again.");
+  p.failed(message);
+ }
 
  void log(String msg){
   long ms=p.now()-started;

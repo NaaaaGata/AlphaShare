@@ -302,6 +302,9 @@ public final class MainActivity extends Activity {
    wakeLock=((PowerManager)getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AlphaShare:transfer");wakeLock.acquire();
    IntentFilter f=new IntentFilter();f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);f.addAction("com.sony.wifi.direct.DIRECT_STATE_CHANGED_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_SUCCESS_ACTION");f.addAction("com.sony.wifi.direct.GROUP_CREATE_FAILURE_ACTION");f.addAction("com.sony.wifi.direct.STA_CONNECTED_ACTION");
    registerReceiver(receiver,f);receiverRegistered=true;
+   // As PMCADemo and Recipe Lab do before using Wi-Fi: tell Sony's connection manager which app is in front,
+   // and hold off the camera's auto power-off while sharing.
+   notifyAppInfo(); setAutoPowerOff(false);
    starter=new DirectStarter(direct,platform);
    showSession();
    starter.start();
@@ -312,6 +315,7 @@ public final class MainActivity extends Activity {
  final DirectStarter.Platform platform=new DirectStarter.Platform(){
   public long now(){return SystemClock.elapsedRealtime();}
   public int wifiState(){try{return wifi.getWifiState();}catch(Exception e){return -1;}}
+  public int airplaneMode(){try{return android.provider.Settings.System.getInt(getContentResolver(),android.provider.Settings.System.AIRPLANE_MODE_ON,0);}catch(Exception e){return -1;}}
   public boolean setWifiEnabled(boolean on){try{return wifi.setWifiEnabled(on);}catch(Exception e){return false;}}
   public void post(Runnable r,long delayMs){handler.postDelayed(r,delayMs);}
   public void progress(){if(screen==SCREEN_SESSION)updateSession();}
@@ -375,13 +379,14 @@ public final class MainActivity extends Activity {
   }catch(Exception e){hint.append("\nQR error");}
  }
 
- final Runnable ticker=new Runnable(){public void run(){if(!session)return;if(server==null||!server.valid()){stopShare();showList();Toast.makeText(MainActivity.this,tr("共有期限が終了しました","Sharing expired"),Toast.LENGTH_LONG).show();return;}updateSession();handler.postDelayed(this,1000);}};
+ final Runnable ticker=new Runnable(){public void run(){if(!session)return;if(SystemClock.elapsedRealtime()-lastApo>60000)setAutoPowerOff(false);if(server==null||!server.valid()){stopShare();showList();Toast.makeText(MainActivity.this,tr("共有期限が終了しました","Sharing expired"),Toast.LENGTH_LONG).show();return;}updateSession();handler.postDelayed(this,1000);}};
 
  void stopShare(){
   if(closing)return;closing=true;boolean wasSession=session;session=false;handler.removeCallbacks(ticker);if(starter!=null){starter.stop();starter=null;}
   if(server!=null){server.stop();server=null;}
   if(receiverRegistered){try{unregisterReceiver(receiver);}catch(Exception ignored){}receiverRegistered=false;}
   if(wasSession&&direct!=null){try{DirectStarter.call(direct,"removeGroup",DirectStarter.NO);}catch(Exception ignored){}try{DirectStarter.call(direct,"setDirectEnabled",new Class<?>[]{boolean.class},Boolean.FALSE);}catch(Exception ignored){}}
+  if(wasSession)setAutoPowerOff(true);
   cachedQr=null;cachedQrPayload=null;shownQrPayload=null;
   if(wakeLock!=null){try{if(wakeLock.isHeld())wakeLock.release();}catch(Exception ignored){}wakeLock=null;}
   if(wifiLock!=null){try{if(wifiLock.isHeld())wifiLock.release();}catch(Exception ignored){}wifiLock=null;}
@@ -389,6 +394,19 @@ public final class MainActivity extends Activity {
   closing=false;
  }
 
+ @Override protected void onResume(){super.onResume();notifyAppInfo();}
  @Override protected void onPause(){super.onPause();if(session){stopShare();showList();}}
+
+ /** Sony camera framework: which activity is in front (sent by PMCADemo's BaseActivity on every resume). */
+ void notifyAppInfo(){
+  try{Intent i=new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");i.putExtra("package_name",getComponentName().getPackageName());i.putExtra("class_name",getComponentName().getClassName());sendBroadcast(i);}catch(Exception ignored){}
+ }
+
+ long lastApo;
+ /** Sony camera framework: auto power-off off while sharing ("APO/NO"), back to normal afterwards. */
+ void setAutoPowerOff(boolean enable){
+  try{Intent i=new Intent("com.android.server.DAConnectionManagerService.apo");i.putExtra("apo_info",enable?"APO/NORMAL":"APO/NO");sendBroadcast(i);}catch(Exception ignored){}
+  lastApo=SystemClock.elapsedRealtime();
+ }
  @Override protected void onDestroy(){destroyed=true;loader.quit();stopShare();super.onDestroy();}
 }

@@ -13,11 +13,12 @@ public class DirectStarterTest {
  /** Fake camera: Wi-Fi takes wifiDelay to turn on; Direct requests made before Wi-Fi is on are ignored (cold boot). */
  static class World implements DirectStarter.Platform {
   long now=0; final TreeMap<Long,List<Runnable>> timers=new TreeMap<Long,List<Runnable>>();
-  int wifi=1; long wifiDelay=4000; boolean wifiStuck; final Fake direct=new Fake(this);
+  int wifi=1,airplane=0; long wifiDelay=4000; boolean wifiStuck,unstickOnOff; final Fake direct=new Fake(this);
   String ssid,key,failure; int progress;
   public long now(){return now;}
   public int wifiState(){return wifi;}
-  public boolean setWifiEnabled(boolean on){if(wifiStuck)return true;if(on&&wifi!=3){wifi=2;at(wifiDelay,new Runnable(){public void run(){wifi=3;}});}return true;}
+  public int airplaneMode(){return airplane;}
+  public boolean setWifiEnabled(boolean on){if(wifiStuck&&unstickOnOff&&!on){wifiStuck=false;wifi=1;return true;}if(wifiStuck)return true;if(on&&wifi!=3){wifi=2;at(wifiDelay,new Runnable(){public void run(){wifi=3;}});}return true;}
   public void post(Runnable r,long d){at(d,r);}
   public void progress(){progress++;}
   public void ready(String s,String k){ssid=s;key=k;}
@@ -96,6 +97,14 @@ public class DirectStarterTest {
   w=new World(); w.direct.neverEnable=true; s=starter(w); w.run(s,300000);
   check(w.ssid==null&&w.failure!=null&&w.failure.contains("did not turn on")&&s.lastLines(16).contains("Requesting Wi-Fi Direct again"),"direct timeout: "+w.failure);
   check(w.now<=DirectStarter.DIRECT_TIMEOUT+5000,"direct timeout bounded: "+w.now);
+
+  // Wi-Fi stuck "disabling" until it is turned off once: recovered by the off/on cycle.
+  w=new World(); w.wifi=0; w.wifiStuck=true; w.unstickOnOff=true; s=starter(w); w.run(s,300000);
+  check("DIRECT-ab:ILCE-7".equals(w.ssid)&&s.lastLines(16).contains("off and on again"),"Wi-Fi off/on recovery: "+w.failure+"\n"+s.lastLines(16));
+
+  // Airplane mode on: logged at start and named in the failure message.
+  w=new World(); w.airplane=1; w.wifi=0; w.wifiStuck=true; s=starter(w); w.run(s,300000);
+  check(w.failure!=null&&w.failure.contains("Airplane mode is on")&&s.log.get(0).contains("airplane mode 1"),"airplane hint: "+w.failure);
 
   // Every group attempt fails: bounded, ends with a failure.
   w=new World(); w.direct.failGroups=99; s=starter(w); w.run(s,600000);
